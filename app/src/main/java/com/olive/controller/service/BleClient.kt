@@ -54,6 +54,9 @@ object BleClient {
     private const val SCAN_WINDOW_MS = 8_000L
     private const val DIRECT_ATTEMPTS_BEFORE_SCAN = 2
     private const val DIRECT_TIMEOUT_MS = 5_000L
+    private const val WRITE_STALL_MS = 300L   // free the write slot if onCharacteristicWrite never arrives
+    private const val WRITE_RETRY_MS = 10L
+    private const val ERROR_GATT_WRITE_REQUEST_BUSY = 201
     private const val PREFS = "ble_client"
     private const val PREF_ADDRESS = "last_address"
 
@@ -110,7 +113,14 @@ object BleClient {
 
     /** Tilt/jog input in degrees. x = left/right, y = up/down. */
     fun sendPos(x: Float, y: Float): Result<Unit> =
-        write(String.format(Locale.US, "{\"type\":\"pos\",\"x\":%.2f,\"y\":%.2f}", x, y))
+        write(String.format(Locale.US, "{\"type\":\"pos\",\"x\":%.2f,\"y\":%.2f}", x, y), "pos")
+
+    /**
+     * Fine-tuned jog target in degrees, used only during calibration. Same x/y shape as [sendPos],
+     * but the firmware handles it differently (precise positioning rather than tilt velocity).
+     */
+    fun sendGoto(x: Float, y: Float): Result<Unit> =
+        write(String.format(Locale.US, "{\"type\":\"goto\",\"x\":%.2f,\"y\":%.2f}", x, y), "goto")
 
     /** Zero the given axis at its current position ([CAL_LEFT_RIGHT] or [CAL_UP_DOWN]). */
     fun sendCalibrate(dir: Int): Result<Unit> =
@@ -119,30 +129,96 @@ object BleClient {
     /** Return both axes to rest (also used as "stop"). */
     fun sendCenter(): Result<Unit> = write("{\"type\":\"center\"}")
 
+    /** Ask the device to reset. */
+    fun sendReset(): Result<Unit> = write("{\"type\":\"reset\"}")
+
     fun sendAmbient(enabled: Boolean): Result<Unit> =
         write("{\"type\":\"ambient\",\"enabled\":$enabled}")
 
     fun sendHealth(heartRate: Int): Result<Unit> =
-        write("{\"type\":\"health\",\"heart_rate\":$heartRate}")
+        write("{\"type\":\"health\",\"heart_rate\":$heartRate}", "health")
 
     const val CAL_LEFT_RIGHT = 0
     const val CAL_UP_DOWN = 1
 
-    /** Write one complete JSON object. Never splits a payload across writes. */
-    private fun write(json: String): Result<Unit> {
-        val g = gatt
-        val c = characteristic
-        if (g == null || c == null || !_state.value.connected) {
+    // ---- write queue ----
+    // Android allows ONE outstanding GATT write, even without response: until onCharacteristicWrite fires,
+    // the next writeCharacteristic() fails with status 201 (busy) and the packet is lost. Crown scrolling and
+    // calibrate-then-goto taps hit that, so every write goes through this queue (touched on the main thread only).
+
+    private class Pending(val key: String?, val bytes: ByteArray)
+
+    private val writeQueue = ArrayDeque<Pending>()
+    private var writeInFlight = false
+
+    /**
+     * Queue one complete JSON object. Never splits a payload across writes. Success means queued, not delivered.
+     * A [coalesceKey] marks a "latest value wins" command (pos/goto/health): if the newest queued item has the
+     * same key it is replaced instead of piling up. Only the tail is replaced, so a command is never reordered
+     * past a calibrate/center/ambient queued after it.
+     */
+    private fun write(json: String, coalesceKey: String? = null): Result<Unit> {
+        if (gatt == null || characteristic == null || !_state.value.connected) {
             return Result.failure(IllegalStateException("Not connected"))
         }
         val bytes = json.toByteArray(Charsets.UTF_8)
         if (bytes.size > mtu - 3) {
             return Result.failure(IllegalStateException("Payload ${bytes.size}B > MTU ${mtu - 3}B"))
         }
+        main.post {
+            val last = writeQueue.lastOrNull()
+            if (coalesceKey != null && last?.key == coalesceKey) writeQueue.removeLast()
+            writeQueue.addLast(Pending(coalesceKey, bytes))
+            pumpWrites()
+        }
+        return Result.success(Unit)
+    }
+
+    private fun pumpWrites() {
+        if (writeInFlight) return
+        val next = writeQueue.firstOrNull() ?: return
+        val g = gatt
+        val c = characteristic
+        if (g == null || c == null) {
+            writeQueue.clear()
+            return
+        }
         val status =
-            g.writeCharacteristic(c, bytes, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
-        return if (status == BluetoothStatusCodes.SUCCESS) Result.success(Unit)
-        else Result.failure(IllegalStateException("Write failed ($status)"))
+            g.writeCharacteristic(c, next.bytes, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+        when (status) {
+            BluetoothStatusCodes.SUCCESS -> {
+                writeQueue.removeFirst()
+                writeInFlight = true
+                // onCharacteristicWrite normally frees the slot; this only covers a callback that never comes.
+                main.postDelayed(writeStalled, WRITE_STALL_MS)
+            }
+            // Something else still holds the slot: keep the packet and try again shortly.
+            ERROR_GATT_WRITE_REQUEST_BUSY -> schedulePumpRetry()
+            else -> {
+                Log.w(TAG, "write dropped ($status)")
+                writeQueue.removeFirst()
+                schedulePumpRetry()
+            }
+        }
+    }
+
+    private val pumpRetry = Runnable { pumpWrites() }
+
+    private fun schedulePumpRetry() {
+        main.removeCallbacks(pumpRetry)
+        main.postDelayed(pumpRetry, WRITE_RETRY_MS)
+    }
+
+    private val writeStalled = Runnable {
+        writeInFlight = false
+        pumpWrites()
+    }
+
+    private fun resetWrites() {
+        writeQueue.clear()
+        writeInFlight = false
+        main.removeCallbacks(writeStalled)
+        main.removeCallbacks(pumpRetry)
     }
 
     // ---- connection lifecycle (all on the main thread) ----
@@ -241,6 +317,7 @@ object BleClient {
     private fun teardownGatt() {
         stopScan()
         main.removeCallbacks(timeout)
+        resetWrites()
         characteristic = null
         gatt?.let { runCatching { it.disconnect() }; runCatching { it.close() } }
         gatt = null
@@ -318,6 +395,19 @@ object BleClient {
                 if (g !== gatt) return@post
                 if (status == BluetoothGatt.GATT_SUCCESS) mtu = newMtu
                 g.discoverServices()
+            }
+        }
+
+        override fun onCharacteristicWrite(
+            g: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            main.post {
+                if (g !== gatt) return@post
+                writeInFlight = false
+                main.removeCallbacks(writeStalled)
+                pumpWrites()
             }
         }
 

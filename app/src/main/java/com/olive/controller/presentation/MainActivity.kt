@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
                     onTap = vm::onTap,
                     onLongPress = vm::onLongPress,
                     onFinishCalibration = vm::finishCalibration,
+                    onClearReset = vm::clearResetSent,
                 )
             } else {
                 ConnectionScreen(ble = ble, permissionMissing = !btGranted) {

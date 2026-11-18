@@ -21,7 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
-enum class Tab { CALIBRATION, AMBIENT, CONTROL }
+enum class Tab { CALIBRATION, AMBIENT, CONTROL, RESET }
 
 enum class CalStep { IDLE, JOG_X, JOG_Y, DONE }
 
@@ -39,6 +39,8 @@ data class AppUiState(
     // ambient
     val ambientEnabled: Boolean = false,
     val heartRate: Int? = null,
+    // reset
+    val resetSent: Boolean = false,
 ) {
     val calibrating: Boolean get() = calStep == CalStep.JOG_X || calStep == CalStep.JOG_Y
 
@@ -69,7 +71,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val next = all[Math.floorMod(s.tab.ordinal + step, all.size)]
         if (next == s.tab) return false
         if (s.streaming) stopStreaming()
-        _state.update { it.copy(tab = next) }
+        _state.update { it.copy(tab = next, resetSent = false) }
         return true
     }
 
@@ -83,7 +85,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Tab.CONTROL -> if (!s.ambientEnabled) {
                 if (s.streaming) stopStreaming() else startStreaming()
             }
+
+            Tab.RESET -> if (!s.ambientEnabled) resetTap()
         }
+    }
+
+    // ---- reset ----
+
+    private fun resetTap() {
+        BleClient.sendReset()
+            .onSuccess { _state.update { it.copy(resetSent = true, lastError = null) } }
+            .onFailure { e ->
+                _state.update { it.copy(lastError = e.message ?: "Send failed") }
+            }
+    }
+
+    /** Called by the UI once the "reset sent" confirmation has been shown. */
+    fun clearResetSent() {
+        _state.update { it.copy(resetSent = false) }
     }
 
     fun onLongPress() {
@@ -205,10 +224,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (steps == 0 || !_state.value.calibrating) return
         _state.update {
             it.copy(
-                calValue = (it.calValue + steps * JOG_STEP_DEG).coerceIn(
-                    -JOG_LIMIT_DEG,
-                    JOG_LIMIT_DEG
-                )
+                calValue = it.calValue + steps * JOG_STEP_DEG
             )
         }
         sendJog()
@@ -217,8 +233,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun sendJog() {
         val s = _state.value
         val result = when (s.calStep) {
-            CalStep.JOG_X -> BleClient.sendPos(s.calValue, 0f)
-            CalStep.JOG_Y -> BleClient.sendPos(0f, s.calValue)
+            CalStep.JOG_X -> BleClient.sendGoto(s.calValue, 0f)
+            CalStep.JOG_Y -> BleClient.sendGoto(0f, s.calValue)
             else -> return
         }
         result.onFailure { Log.w(TAG, "jog send failed: $it") }
@@ -307,7 +323,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             it.copy(
                 streaming = false, calStep = CalStep.IDLE, calValue = 0f, x = 0f, y = 0f,
-                lastError = null, consecutiveFailures = 0
+                lastError = null, consecutiveFailures = 0, resetSent = false
             )
         }
         if (moving) BleClient.sendCenter()
@@ -321,6 +337,5 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val JOG_KEEPALIVE_MS = 500L
         private const val HEART_RATE_INTERVAL_MS = 60_000L
         const val JOG_STEP_DEG = 0.5f
-        const val JOG_LIMIT_DEG = 90f
     }
 }

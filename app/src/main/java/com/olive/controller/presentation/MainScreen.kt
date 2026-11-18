@@ -45,6 +45,7 @@ val Tab.color: Color
         Tab.CALIBRATION -> Color(0xFF00E5FF) // cyan
         Tab.AMBIENT -> Color(0xFFCE93D8)     // light purple
         Tab.CONTROL -> Color(0xFF00C853)     // green
+        Tab.RESET -> Color(0xFFFF5252)       // red
     }
 
 private val Amber = Color(0xFFFFB300)
@@ -54,8 +55,8 @@ private const val FAILURES_BEFORE_WARNING = 3
 private const val TAB_SWITCH_PX = 48f
 private const val JOG_STEP_PX = 24f
 
-// Ring geometry: three 120 degree slots, each pill leaves a gap so they read as separate pills.
-private const val SLOT_DEG = 120f
+// Ring geometry: one equal slot per tab, each pill leaves a gap so they read as separate pills.
+private val SLOT_DEG = 360f / Tab.entries.size
 private const val PILL_GAP_DEG = 24f
 
 private enum class Haptic { TAB_SWITCH, TICK }
@@ -84,6 +85,7 @@ fun MainScreen(
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     onFinishCalibration: () -> Unit,
+    onClearReset: () -> Unit,
 ) {
     val view = LocalView.current
     val focus = remember { FocusRequester() }
@@ -153,13 +155,14 @@ fun MainScreen(
                     Tab.CALIBRATION -> CalibrationBody(ui, onFinishCalibration)
                     Tab.AMBIENT -> AmbientBody(ui)
                     Tab.CONTROL -> ControlBody(ui)
+                    Tab.RESET -> ResetBody(ui, onClearReset)
                 }
             }
         }
     }
 }
 
-/** Three curved pills hugging the screen edge; the selected tab's pill is bright and thick. */
+/** One curved pill per tab hugging the screen edge; the selected tab's pill is bright and thick. */
 @Composable
 private fun TabRing(selected: Tab) {
     val emphasis = Tab.entries.map { t ->
@@ -260,6 +263,30 @@ private fun AmbientBody(ui: AppUiState) {
         color = c, fontSize = 13.sp,
     )
     if (ui.lastError != null && !ui.streaming) Hint(ui.lastError, Amber)
+}
+
+@Composable
+private fun ResetBody(ui: AppUiState, onClearReset: () -> Unit) {
+    val c = Tab.RESET.color
+    Title(Tab.RESET, "Reset")
+    if (ui.ambientEnabled) {
+        AmbientBlockedHint()
+    } else if (ui.resetSent) {
+        LaunchedEffect(Unit) {
+            kotlinx.coroutines.delay(1_500)
+            onClearReset()
+        }
+        Text("Reset sent", color = c, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    } else {
+        Text(
+            "Tap to reset",
+            color = c,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+        )
+    }
+    if (ui.lastError != null && !ui.resetSent) Hint(ui.lastError, Amber)
 }
 
 @Composable
