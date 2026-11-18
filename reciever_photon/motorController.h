@@ -1,0 +1,35 @@
+#pragma once //keep ts compiler from loading this multiple times.
+// Trapefoid type ramping. _/***\_
+#define MAX_RANGE 100 //100 steps in either direction.
+#define INACTIVE_MS 10000 //how long a motor must sit with nothing to do before its driver is disabled (power saving).
+struct MotorController {
+    pin_t dirPin;
+    pin_t enablePin;
+    pin_t stepPin;
+    long target = 0;                // absolute target in steps (can be - or +)
+    long steps = 0;                 // current position; set to 0 when calibrated
+    float speed = 0;                // current speed, steps/s (>= 0)
+    int8_t dir = 1;                 // direction currently moving (+1 / -1)
+    unsigned long nextStep = 0;     // micros() when the next step is due per motor
+    unsigned long lastUpdate = 0;   // micros() of last speed update per motor
+    unsigned long lastActive = 0;   // millis() when the motor last had somewhere to go; drives INACTIVE_MS
+    bool enabled = true;            // is this motor currently powered?
+    bool ambient = false;           // is it in power saving mode?
+    bool powerSaving = true;        // is the motor eligible for power saving?
+    
+    float maxSpeedAmbient = 100;    // steps/2 cruise limit in ambient mode
+    float accelAmbient = 150;       // steps/s^2 ramp rate in ambient mode
+    float maxSpeed = 800;           // steps/s cruise limit
+    float accel    = 1500;          // steps/s^2 ramp rate (smoothing values)
+    float minSpeed = 40;            // steps/s avoid stalling. This is as slow as the motor can go b4 stopping.
+};
+
+bool enable(MotorController& m);
+bool disable(MotorController& m);
+
+void setAmbient(MotorController& m, bool ambient);
+void powerSave(MotorController& m, bool saving);
+
+void calibrate(MotorController& m); //re-centers a motor.
+void pulse(pin_t pin);              //pulses a motor.
+bool stepMotor(MotorController& m); //moves a motor.
