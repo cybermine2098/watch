@@ -7,6 +7,9 @@
 
 #define INPUT_SCALING 10 //how much to scale inputs
 #define MAX_INPUT 100
+#define AMBIENT_SCALE 30 //how far the ambience can go (steps).
+#define AMBIENT_RAD_PER_BPM 0.005f //sweep speed per bpm: 60bpm = 0.3 rad/s, 100bpm = 0.5 rad/s (one cycle every 4pi s).
+#define TWO_PI_F 6.2831853f
 const BleUuid serviceUuid("6E400001-B5A3-F393-E0A9-E50E24DCCA9E");//random but static
 const BleUuid rxUuid("6E400002-B5A3-F393-E0A9-E50E24DCCA9E");     //random but static
 
@@ -34,7 +37,7 @@ volatile unsigned long lastPacket = 0;
 
 // Shared between the BLE callback thread and loop(), so volatile.
 volatile bool ambient = false;//ambient mode switch. Ignores inputs and controls the motors with algorithms instead of inputs.
-volatile int heartRate = 0;   // latest heart rate (bpm) reported by the watch; 0 = none yet. Drives ambient velocity.
+volatile int heartRate = 60;   // latest heart rate (bpm) reported by the watch; 0 = none yet. Drives ambient velocity.
 volatile int pendingCalibrate = -1; // -1 none, else CAL_*. Calibration may block, so it runs from loop(), not the BLE callback.
 
 MotorController upDown;
@@ -108,13 +111,10 @@ void onWrite(const uint8_t *data, size_t len, const BlePeerDevice &peer, void *c
         if (doc["enabled"].is<bool>()) {
             bool enabled = doc["enabled"];
             if (enabled != ambient) {
+                ambient = enabled; // flip first so loop() can't write another ambient target after the stop
                 stopMotors(); // hand the motors over cleanly in either direction
-                ambient = enabled;
-                if (enabled) {
-                    //TODO: implement turning on ambient mode
-                } else {
-                    //TODO: implement turning off ambient mode.
-                }
+                setAmbient(leftRight,enabled);
+                setAmbient(upDown,enabled);
             }
         } else {
             Log.warn("ambient ignored: missing enabled");
@@ -180,14 +180,21 @@ void loop() {
     }
     //ran thru motorController
     if (ambient) {
-        //TODO: check if this works.
-        unsigned long ambience = millis()/1000; //repeats every 2pi seconds. scale as needed.
-        /*
-        int targetX = (int)(Math.sin(ambience)*);
-        int targetY = (int)(Math.sin(ambience)*Math.cos(ambience));
-        upDown.target = targetY;
-        leftRight.target = targetX;
-        */
+        // Integrate the phase instead of computing it from millis(): a heart-rate update then only changes
+        // the speed of the sweep, it never teleports the target.
+        static float phase = 0;
+        static unsigned long lastAmbientUs = 0;
+        unsigned long nowUs = micros();
+        float dt = (nowUs - lastAmbientUs) * 1e-6f;
+        lastAmbientUs = nowUs;
+        if (dt > 0.05f) dt = 0.05f; // first pass after enabling, or a long gap
+        int hr = heartRate;
+        if (hr <= 0) hr = 60;
+        phase += hr * AMBIENT_RAD_PER_BPM * dt;
+        if (phase > TWO_PI_F) phase -= TWO_PI_F;
+        // Scale BEFORE truncating: (int)sin() is always 0, which is why the motors never moved.
+        leftRight.target = (long)(sinf(phase) * AMBIENT_SCALE);
+        upDown.target = (long)(sinf(phase) * cosf(phase) * AMBIENT_SCALE);
     }
     stepMotor(upDown);
     stepMotor(leftRight);

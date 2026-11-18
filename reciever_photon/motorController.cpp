@@ -40,10 +40,12 @@ bool stepMotor(MotorController& m){
 }
 //subroutine functions
 void calibrate(MotorController& m){
-    disable(m);
+    // The motor is wherever the user jogged it: that spot becomes 0. The target must be zeroed too, otherwise
+    // the old jog target (still in the target field) is now measured from the new zero and the motor jumps there.
+    // Don't toggle the driver here: de-energizing the coils lets the rotor snap to a detent and shifts the zero.
     m.steps = 0;
-    enable(m);
-    return;
+    m.target = 0;
+    m.speed = 0;
 }
 void powerSave(MotorController& m,bool saving){
     m.powerSaving = saving;
