@@ -22,6 +22,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Controller"
-include(":app")
+rootProject.name = "OliveController"
+include(":wear", ":mobile", ":shared")
  
