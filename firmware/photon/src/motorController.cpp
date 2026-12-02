@@ -14,8 +14,8 @@
         long remaining = m.target - m.steps;                                   // how many steps are left until goal.
         if (remaining == 0) {                                                   // arrived, nothing to do.
             m.speed = 0;
-            // keep holding torque until the motor has been idle for INACTIVE_MS, so jittery targets don't toggle the driver.
-            if (m.enabled && millis() - m.lastActive >= INACTIVE_MS) disable(m);
+            // keep holding torque until the motor has been idle for inactiveMs, so jittery targets don't toggle the driver.
+            if (m.enabled && millis() - m.lastActive >= m.inactiveMs) disable(m);
             return false;
         }
         m.lastActive = millis();                                                // has work: restart the inactivity clock

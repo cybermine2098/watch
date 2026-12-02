@@ -21,7 +21,9 @@ struct MotorController {
     long minLimit = -MAX_RANGE;     // lowest allowed target (steps from center). Calibration will set this per motor.
     long maxLimit = MAX_RANGE;      // highest allowed target (steps from center).
 
-    float maxSpeedAmbient = 150;   // steps/2 cruise limit in ambient mode
+    unsigned long inactiveMs = INACTIVE_MS; // idle time before the driver is disabled (set from Config)
+
+    float maxSpeedAmbient = 150;    // steps/s cruise limit in ambient mode
     float accelAmbient = 150;       // steps/s^2 ramp rate in ambient mode
     float maxSpeed = 800;           // steps/s cruise limit
     float accel    = 200;          // steps/s^2 ramp rate (smoothing values)
