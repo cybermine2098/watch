@@ -23,7 +23,24 @@ import kotlin.time.Duration.Companion.milliseconds
 
 enum class Tab { CALIBRATION, AMBIENT, CONTROL, RESET }
 
-enum class CalStep { IDLE, JOG_X, JOG_Y, DONE }
+/**
+ * Calibration walks each axis through center, min edge, max edge (6 jog steps). [dir]/[point] are what the tap
+ * sends to the device. min is the negative side (left / down), max the positive side (right / up).
+ */
+enum class CalStep(val title: String = "", val dir: Int = -1, val point: String = "") {
+    IDLE,
+    X_CENTER("1/6 · L/R center", BleClient.CAL_LEFT_RIGHT, "center"),
+    X_MIN("2/6 · Left edge", BleClient.CAL_LEFT_RIGHT, "min"),
+    X_MAX("3/6 · Right edge", BleClient.CAL_LEFT_RIGHT, "max"),
+    Y_CENTER("4/6 · U/D center", BleClient.CAL_UP_DOWN, "center"),
+    Y_MIN("5/6 · Bottom edge", BleClient.CAL_UP_DOWN, "min"),
+    Y_MAX("6/6 · Top edge", BleClient.CAL_UP_DOWN, "max"),
+    DONE;
+
+    /** True for the six steps where the crown jogs a motor. */
+    val isJog: Boolean get() = dir != -1
+    val next: CalStep get() = values()[ordinal + 1]
+}
 
 data class AppUiState(
     val tab: Tab = Tab.CONTROL,
@@ -35,14 +52,14 @@ data class AppUiState(
     val consecutiveFailures: Int = 0,
     // calibration
     val calStep: CalStep = CalStep.IDLE,
-    val calValue: Float = 0f,
+    val calValue: Float = 0f, // jog position in motor steps from the current center
     // ambient
     val ambientEnabled: Boolean = false,
     val heartRate: Int? = null,
     // reset
     val resetSent: Boolean = false,
 ) {
-    val calibrating: Boolean get() = calStep == CalStep.JOG_X || calStep == CalStep.JOG_Y
+    val calibrating: Boolean get() = calStep.isJog
 
     /** The panel should stay lit (dimmed) while something needs the phone-side loop to keep running. */
     val keepAwake: Boolean get() = streaming || ambientEnabled
@@ -196,35 +213,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- calibration ----
 
     private fun calibrationTap() {
-        when (_state.value.calStep) {
-            CalStep.IDLE -> {
-                _state.update { it.copy(calStep = CalStep.JOG_X, calValue = 0f) }
+        val step = _state.value.calStep
+        when {
+            step == CalStep.IDLE -> {
+                _state.update { it.copy(calStep = CalStep.X_CENTER, calValue = 0f) }
                 sendJog()
             }
 
-            CalStep.JOG_X -> {
-                BleClient.sendCalibrate(BleClient.CAL_LEFT_RIGHT)
+            step.isJog -> {
+                BleClient.sendCalibrate(step.dir, step.point)
                     .onFailure { Log.w(TAG, "calibrate failed: $it") }
-                _state.update { it.copy(calStep = CalStep.JOG_Y, calValue = 0f) }
+                // Each next step starts from the center again: calValue 0 sends the motor back there (no-op after a center step).
+                _state.update { it.copy(calStep = step.next, calValue = 0f) }
                 sendJog()
             }
 
-            CalStep.JOG_Y -> {
-                BleClient.sendCalibrate(BleClient.CAL_UP_DOWN)
-                    .onFailure { Log.w(TAG, "calibrate failed: $it") }
-                _state.update { it.copy(calStep = CalStep.DONE, calValue = 0f) }
-            }
-
-            CalStep.DONE -> Unit
+            else -> Unit
         }
     }
 
-    /** Crown detents while jogging: [steps] x [JOG_STEP_DEG]. */
+    /** Crown detents while jogging: [steps] x [JOG_DETENT_STEPS]. */
     fun jog(steps: Int) {
         if (steps == 0 || !_state.value.calibrating) return
         _state.update {
             it.copy(
-                calValue = it.calValue + steps * JOG_STEP_DEG
+                calValue = it.calValue + steps * JOG_DETENT_STEPS
             )
         }
         sendJog()
@@ -232,10 +245,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun sendJog() {
         val s = _state.value
-        val result = when (s.calStep) {
-            CalStep.JOG_X -> BleClient.sendGoto(s.calValue, 0f)
-            CalStep.JOG_Y -> BleClient.sendGoto(0f, s.calValue)
-            else -> return
+        val result = when {
+            !s.calStep.isJog -> return
+            s.calStep.dir == BleClient.CAL_LEFT_RIGHT -> BleClient.sendGoto(s.calValue / STEPS_PER_DEG, 0f)
+            else -> BleClient.sendGoto(0f, s.calValue / STEPS_PER_DEG)
         }
         result.onFailure { Log.w(TAG, "jog send failed: $it") }
     }
@@ -335,7 +348,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val PREF_AMBIENT = "ambient_enabled"
         private const val SEND_INTERVAL_MS = 100L
         private const val JOG_KEEPALIVE_MS = 500L
-        private const val HEART_RATE_INTERVAL_MS = 60_000L
-        const val JOG_STEP_DEG = 0.5f
+        private const val HEART_RATE_INTERVAL_MS = 20_000L
+        /** Motor steps per crown detent while jogging. */
+        const val JOG_DETENT_STEPS = 5f
+        /** The firmware turns each degree it receives into this many steps (INPUT_SCALING in ough.ino); keep in sync. */
+        const val STEPS_PER_DEG = 10f
     }
 }

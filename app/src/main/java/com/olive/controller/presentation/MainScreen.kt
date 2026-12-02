@@ -212,8 +212,8 @@ private fun AmbientBlockedHint() {
 @Composable
 private fun CalibrationBody(ui: AppUiState, onFinish: () -> Unit) {
     val c = Tab.CALIBRATION.color
-    when (ui.calStep) {
-        CalStep.IDLE -> {
+    when {
+        ui.calStep == CalStep.IDLE -> {
             Title(Tab.CALIBRATION, "Calibrate")
             if (ui.ambientEnabled) AmbientBlockedHint()
             else Text(
@@ -225,20 +225,17 @@ private fun CalibrationBody(ui: AppUiState, onFinish: () -> Unit) {
             )
         }
 
-        CalStep.JOG_X, CalStep.JOG_Y -> {
-            Title(
-                Tab.CALIBRATION,
-                if (ui.calStep == CalStep.JOG_X) "1/2 · Left / Right" else "2/2 · Up / Down"
-            )
+        ui.calStep.isJog -> {
+            Title(Tab.CALIBRATION, ui.calStep.title)
             Text(
-                text = String.format(Locale.US, "%+.1f°", ui.calValue),
+                text = String.format(Locale.US, "%+.0f steps", ui.calValue),
                 color = c, fontSize = 26.sp, fontWeight = FontWeight.Bold,
             )
             Hint("Crown moves · tap to set")
             Hint("Hold to cancel")
         }
 
-        CalStep.DONE -> {
+        else -> { // DONE
             LaunchedEffect(Unit) {
                 kotlinx.coroutines.delay(1_500)
                 onFinish()

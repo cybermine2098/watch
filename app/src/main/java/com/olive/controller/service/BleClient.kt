@@ -122,9 +122,12 @@ object BleClient {
     fun sendGoto(x: Float, y: Float): Result<Unit> =
         write(String.format(Locale.US, "{\"type\":\"goto\",\"x\":%.2f,\"y\":%.2f}", x, y), "goto")
 
-    /** Zero the given axis at its current position ([CAL_LEFT_RIGHT] or [CAL_UP_DOWN]). */
-    fun sendCalibrate(dir: Int): Result<Unit> =
-        write("{\"type\":\"calibrate\",\"dir\":$dir}")
+    /**
+     * Calibrate one axis ([CAL_LEFT_RIGHT] or [CAL_UP_DOWN]). [point] is "center" (zero the axis at its current
+     * position) or "min" / "max" (record the current jog target as that edge of travel; min is the negative side).
+     */
+    fun sendCalibrate(dir: Int, point: String = "center"): Result<Unit> =
+        write("{\"type\":\"calibrate\",\"dir\":$dir,\"point\":\"$point\"}")
 
     /** Return both axes to rest (also used as "stop"). */
     fun sendCenter(): Result<Unit> = write("{\"type\":\"center\"}")
